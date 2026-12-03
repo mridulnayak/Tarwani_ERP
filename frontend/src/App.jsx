@@ -20,6 +20,7 @@ import Reports from './components/Reports';
 import DispatchHistoryReport from './components/DispatchHistoryReport';
 import DailyProductionDespatchReport from './components/DailyProductionDespatchReport';
 import ProductMovementReport from './components/ProductMovementReport';
+import EmployeeWagesReport from './components/EmployeeWagesReport';
 
 // 🔥 Set Session Duration: 8 Hours (in milliseconds)
 const SESSION_DURATION_MS = 8 * 60 * 60 * 1000;
