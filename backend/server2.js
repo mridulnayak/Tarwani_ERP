@@ -432,6 +432,179 @@ app.get('/api/reports/:type', async (req, res) => {
 });
 
 // ==========================================
+// BRAND / ITEM WISE DISPATCH HISTORY REPORT
+// ==========================================
+app.post('/api/reports/dispatch-history', async (req, res) => {
+    const { from, to, productIds } = req.body;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const firstOfMonth = `${today.slice(0, 7)}-01`;
+    const fromDate = from || firstOfMonth;
+    const toDate = to || today;
+
+    // Sanitize productIds into a safe integer array
+    const cleanIds = Array.isArray(productIds)
+        ? productIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id))
+        : [];
+
+    if (cleanIds.length === 0) {
+        return res.status(200).json({
+            rows: [],
+            totalOpeningBalance: 0,
+            totalDispatchMade: 0
+        });
+    }
+
+    try {
+        const pool = await sql.connect(dbConfig);
+        const idList = cleanIds.join(','); // Safe: strictly validated integers above
+
+        // 1. Fetch filtered dispatch rows
+        const rowsRes = await pool.request()
+            .input('fromDate', sql.Date, fromDate)
+            .input('toDate', sql.Date, toDate)
+            .query(`
+                SELECT 
+                    d.DispatchID,
+                    'DC-' + CAST(d.DispatchID AS VARCHAR) AS DispatchNo,
+                    CONVERT(VARCHAR(10), d.DispatchDate, 120) AS DispatchDate,
+                    so.SONumber,
+                    ISNULL(c.PartyName, 'Customer') AS CustomerName,
+                    ISNULL(b.BrandName, '—') AS BrandName,
+                    ISNULL(p.ProductName, 'Unknown') AS ProductName,
+                    ISNULL(d.DispatchedQty, 0) AS DispatchedQty,
+                    ISNULL(d.VehicleNumber, 'N/A') AS VehicleNumber,
+                    ISNULL(d.DispatchedBy, 'System') AS DispatchedBy
+                FROM mridul.SalesDispatch d
+                INNER JOIN mridul.SalesOrderHeader so ON d.SO_ID = so.SO_ID
+                INNER JOIN mridul.ProductMaster p ON d.ProductID = p.ProductID
+                LEFT JOIN mridul.BrandMaster b ON p.BrandID = b.BrandID
+                LEFT JOIN mridul.PartyMaster c ON so.CustomerID = c.PartyID
+                WHERE CAST(d.DispatchDate AS DATE) BETWEEN @fromDate AND @toDate
+                  AND d.ProductID IN (${idList})
+                ORDER BY d.DispatchDate DESC, d.DispatchID DESC
+            `);
+
+        // 2. Calculate Total Opening Balance for selected items
+        const balanceRes = await pool.request().query(`
+            SELECT ISNULL(SUM(ISNULL(ClosingBalance, 0)), 0) AS TotalBalance
+            FROM mridul.ProductMaster
+            WHERE ProductID IN (${idList})
+        `);
+
+        const rows = rowsRes.recordset || [];
+        const totalDispatchMade = rows.reduce((sum, r) => sum + Number(r.DispatchedQty || 0), 0);
+        const totalOpeningBalance = Number(balanceRes.recordset[0]?.TotalBalance || 0);
+
+        res.status(200).json({
+            rows,
+            totalOpeningBalance,
+            totalDispatchMade
+        });
+    } catch (err) {
+        console.error('Dispatch History Report Error:', err.message);
+        res.status(500).json({ error: 'Failed to load dispatch history report.' });
+    }
+});
+
+// ==========================================
+// DAILY PRODUCTION & DESPATCH SUMMARY REPORT
+// ==========================================
+app.get('/api/reports/daily-summary', async (req, res) => {
+    const targetDate = req.query.date || new Date().toISOString().slice(0, 10);
+
+    try {
+        const pool = await sql.connect(dbConfig);
+
+        // Safely ensure PaymentRaised column exists on FinishedGoodsReceipt
+        await pool.request().query(`
+            IF COL_LENGTH('mridul.FinishedGoodsReceipt', 'PaymentRaised') IS NULL
+            BEGIN
+                ALTER TABLE mridul.FinishedGoodsReceipt
+                ADD PaymentRaised BIT NOT NULL DEFAULT 0
+            END
+        `);
+
+        // 1. Daily Production Detail
+        const prodRes = await pool.request()
+            .input('targetDate', sql.Date, targetDate)
+            .query(`
+                SELECT 
+                    fg.ReceiptID AS PackingNo,
+                    ISNULL(p.ProductName, 'Unknown Box') AS BoxName,
+                    ISNULL(p.UnitOfMeasure, 'N.A.') AS UnitSize,
+                    ISNULL(fg.PaymentRaised, 0) AS PaymentRaised,
+                    ISNULL(fg.ProducedQuantity, 0) AS Qty
+                FROM mridul.FinishedGoodsReceipt fg
+                LEFT JOIN mridul.ProductMaster p ON fg.ProductID = p.ProductID
+                WHERE CAST(fg.ReceiptDate AS DATE) = @targetDate
+                ORDER BY fg.ReceiptID DESC
+            `);
+
+        // 2. Today's Dispatch List (Grouped by Box Name & Unit)
+        const dispRes = await pool.request()
+            .input('targetDate', sql.Date, targetDate)
+            .query(`
+                SELECT 
+                    ISNULL(p.ProductName, 'Unknown Box') AS BoxName,
+                    ISNULL(p.UnitOfMeasure, 'N.A.') AS UnitSize,
+                    ISNULL(SUM(d.DispatchedQty), 0) AS Qty
+                FROM mridul.SalesDispatch d
+                LEFT JOIN mridul.ProductMaster p ON d.ProductID = p.ProductID
+                WHERE CAST(d.DispatchDate AS DATE) = @targetDate
+                GROUP BY p.ProductName, p.UnitOfMeasure
+                ORDER BY p.ProductName ASC
+            `);
+
+        const productionDetails = prodRes.recordset || [];
+        const dispatchList = dispRes.recordset || [];
+
+        const totalProductionQty = productionDetails.reduce((sum, r) => sum + Number(r.Qty || 0), 0);
+        const totalDispatchQty = dispatchList.reduce((sum, r) => sum + Number(r.Qty || 0), 0);
+        const totalPaymentRaised = productionDetails.filter((r) => Boolean(r.PaymentRaised)).length;
+
+        res.status(200).json({
+            date: targetDate,
+            productionDetails,
+            dispatchList,
+            totalProductionQty,
+            totalDispatchQty,
+            totalPaymentRaised
+        });
+    } catch (err) {
+        console.error('Daily Summary Report Error:', err.message);
+        res.status(500).json({ error: 'Failed to load daily production & despatch summary.' });
+    }
+});
+
+// Toggle Payment Checkbox for a Packing Entry
+app.post('/api/reports/daily-summary/toggle-payment/:receiptId', async (req, res) => {
+    const receiptId = parseInt(req.params.receiptId, 10);
+    const { isPaid } = req.body;
+
+    if (isNaN(receiptId)) {
+        return res.status(400).json({ error: 'Invalid Packing/Receipt ID.' });
+    }
+
+    try {
+        const pool = await sql.connect(dbConfig);
+        await pool.request()
+            .input('receiptId', sql.Int, receiptId)
+            .input('isPaid', sql.Bit, isPaid ? 1 : 0)
+            .query(`
+                UPDATE mridul.FinishedGoodsReceipt
+                SET PaymentRaised = @isPaid
+                WHERE ReceiptID = @receiptId
+            `);
+
+        res.status(200).json({ message: 'Payment status updated.' });
+    } catch (err) {
+        console.error('Toggle Payment Error:', err.message);
+        res.status(500).json({ error: 'Failed to update payment status.' });
+    }
+});
+
+// ==========================================
 // ROLE ALLOCATION & SECURITY ROUTES
 // ==========================================
 // Fetch all system users

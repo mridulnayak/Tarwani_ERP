@@ -17,6 +17,7 @@ import UserManagement from './components/UserManagement';
 import ProductionEntry from './components/ProductionEntry';
 import RoleAllocation from './components/RoleAllocation';
 import Reports from './components/Reports';
+import DispatchHistory from './components/DispatchHistory';
 
 // 🔥 Set Session Duration: 8 Hours (in milliseconds)
 const SESSION_DURATION_MS = 8 * 60 * 60 * 1000;
@@ -175,6 +176,7 @@ export default function App() {
       case 'finished': return <FinishedGoods user={user} />;
       case 'sales': return <SalesOrder user={user} />;
       case 'dispatch': return <SalesDispatch user={user} />;
+      case 'dispatch_history': return <DispatchHistory user={user} />;
       default: return <Dashboard user={user} />;
     }
   };
