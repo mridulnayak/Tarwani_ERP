@@ -17,7 +17,7 @@ import UserManagement from './components/UserManagement';
 import ProductionEntry from './components/ProductionEntry';
 import RoleAllocation from './components/RoleAllocation';
 import Reports from './components/Reports';
-import DispatchHistory from './components/DispatchHistory';
+import DispatchHistoryReport from './components/DispatchHistoryReport';
 import DailyProductionDespatchReport from './components/DailyProductionDespatchReport';
 
 // 🔥 Set Session Duration: 8 Hours (in milliseconds)
@@ -92,8 +92,7 @@ export default function App() {
       title: 'Overview',
       allowedRoles: ['Admin', 'Sales', 'Store', 'Production'],
       items: [
-        { id: 'dashboard', label: '📊 Dashboard Overview', roles: ['Admin', 'Sales', 'Store', 'Production'] },
-        { id: 'reports', label: '📈 Reports & Exports', roles: ['Admin', 'Sales', 'Store', 'Production'] }
+        { id: 'dashboard', label: '📊 Dashboard Overview', roles: ['Admin', 'Sales', 'Store', 'Production'] }
       ]
     },
     {
@@ -140,6 +139,15 @@ export default function App() {
       ]
     },
     {
+      title: 'Reports',
+      allowedRoles: ['Admin', 'Sales', 'Store', 'Production'],
+      items: [
+        { id: 'reports', label: '📈 General Reports (Excel/CSV)', roles: ['Admin', 'Sales', 'Store', 'Production'] },
+        { id: 'daily_production_despatch_report', label: '🏭 Daily Production & Despatch', roles: ['Admin', 'Production', 'Sales'] },
+        { id: 'dispatch_history', label: '🚚 Despatch History', roles: ['Admin', 'Sales', 'Store'] },
+      ]
+    },
+    {
       title: 'Sec Admin',
       allowedRoles: ['Admin'],
       items: [
@@ -177,9 +185,10 @@ export default function App() {
       case 'finished': return <FinishedGoods user={user} />;
       case 'sales': return <SalesOrder user={user} />;
       case 'dispatch': return <SalesDispatch user={user} />;
-      case 'dispatch_history': return <DispatchHistory user={user} />;
-      case 'daily_production_despatch_report': return <DailyProductionDespatchReport user={user} />;
-      default: return <Dashboard user={user} />;
+      case 'dispatch_history':
+        return <DispatchHistoryReport user={user} onGoBack={() => setActiveTab('dashboard')} />;
+      case 'daily_production_despatch_report':
+        return <DailyProductionDespatchReport user={user} onGoBack={() => setActiveTab('dashboard')} />;
     }
   };
 
