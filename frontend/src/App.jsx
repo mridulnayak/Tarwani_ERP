@@ -19,6 +19,7 @@ import RoleAllocation from './components/RoleAllocation';
 import Reports from './components/Reports';
 import DispatchHistoryReport from './components/DispatchHistoryReport';
 import DailyProductionDespatchReport from './components/DailyProductionDespatchReport';
+import ProductMovementReport from './components/ProductMovementReport';
 
 // 🔥 Set Session Duration: 8 Hours (in milliseconds)
 const SESSION_DURATION_MS = 8 * 60 * 60 * 1000;
@@ -74,7 +75,7 @@ export default function App() {
     setUser(null);
     
     if (autoExpired) {
-      alert("Your 8-hour shift session has expired. Please log in again to continue.");
+      alert("Your shift session has expired. Please log in again to continue.");
     }
   };
 
@@ -145,6 +146,8 @@ export default function App() {
         { id: 'reports', label: '📈 General Reports (Excel/CSV)', roles: ['Admin', 'Sales', 'Store', 'Production'] },
         { id: 'daily_production_despatch_report', label: '🏭 Daily Production & Despatch', roles: ['Admin', 'Production', 'Sales'] },
         { id: 'dispatch_history', label: '🚚 Despatch History', roles: ['Admin', 'Sales', 'Store'] },
+        { id: 'employee_wages', label: '💰 Employee Wages History', roles: ['Admin', 'Production'] },
+        { id: 'product_movement', label: '📦 Product Movement Report', roles: ['Admin', 'Store', 'Production'] },
       ]
     },
     {
@@ -189,6 +192,10 @@ export default function App() {
         return <DispatchHistoryReport user={user} onGoBack={() => setActiveTab('dashboard')} />;
       case 'daily_production_despatch_report':
         return <DailyProductionDespatchReport user={user} onGoBack={() => setActiveTab('dashboard')} />;
+      case 'employee_wages':
+        return <EmployeeWagesReport user={user} onGoBack={() => setActiveTab('dashboard')} />;
+      case 'product_movement':
+        return <ProductMovementReport user={user} onGoBack={() => setActiveTab('dashboard')} />;
     }
   };
 

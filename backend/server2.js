@@ -605,6 +605,283 @@ app.post('/api/reports/daily-summary/toggle-payment/:receiptId', async (req, res
 });
 
 // ==========================================
+// EMPLOYEE WAGES ENTRY & HISTORY REPORT
+// ==========================================
+
+// Helper: Ensure EmployeeWages table exists
+const ensureWagesTable = async (pool) => {
+    await pool.request().query(`
+        IF NOT EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[mridul].[EmployeeWages]'))
+        BEGIN
+            CREATE TABLE mridul.EmployeeWages (
+                WageID INT IDENTITY(1,1) PRIMARY KEY,
+                WorkDate DATE NOT NULL DEFAULT CAST(GETDATE() AS DATE),
+                EmployeeID INT NOT NULL,
+                ProductID INT NULL,
+                PackedQty DECIMAL(18, 2) NOT NULL DEFAULT 0,
+                RatePerUnit DECIMAL(18, 2) NOT NULL DEFAULT 0,
+                OtherCharges DECIMAL(18, 2) NOT NULL DEFAULT 0,
+                Remarks VARCHAR(255) NULL,
+                LoggedBy VARCHAR(100) NULL,
+                CreatedAt DATETIME DEFAULT GETDATE()
+            )
+        END
+    `);
+};
+
+// 1. POST: Log a Daily Packing Wage Entry
+app.post('/api/wages', async (req, res) => {
+    const { workDate, employeeId, productId, packedQty, ratePerUnit, otherCharges, remarks } = req.body;
+    const loggedBy = (req.user && req.user.username) || 'System';
+
+    if (!employeeId || packedQty === undefined || ratePerUnit === undefined) {
+        return res.status(400).json({ error: 'Employee, Packed Qty, and Rate are required.' });
+    }
+
+    try {
+        const pool = await sql.connect(dbConfig);
+        await ensureWagesTable(pool);
+
+        await pool.request()
+            .input('workDate', sql.Date, workDate || new Date().toISOString().slice(0, 10))
+            .input('employeeId', sql.Int, parseInt(employeeId, 10))
+            .input('productId', sql.Int, productId ? parseInt(productId, 10) : null)
+            .input('packedQty', sql.Decimal(18, 2), Number(packedQty) || 0)
+            .input('ratePerUnit', sql.Decimal(18, 2), Number(ratePerUnit) || 0)
+            .input('otherCharges', sql.Decimal(18, 2), Number(otherCharges) || 0)
+            .input('remarks', sql.VarChar(255), remarks || '')
+            .input('loggedBy', sql.VarChar(100), loggedBy)
+            .query(`
+                INSERT INTO mridul.EmployeeWages 
+                (WorkDate, EmployeeID, ProductID, PackedQty, RatePerUnit, OtherCharges, Remarks, LoggedBy)
+                VALUES (@workDate, @employeeId, @productId, @packedQty, @ratePerUnit, @otherCharges, @remarks, @loggedBy)
+            `);
+
+        res.status(201).json({ message: 'Wage entry recorded successfully!' });
+    } catch (err) {
+        console.error('Error saving wage entry:', err.message);
+        res.status(500).json({ error: 'Failed to save wage entry.' });
+    }
+});
+
+// 2. POST: Run Employee Wages History Report (Detailed or Consolidated)
+app.post('/api/reports/employee-wages', async (req, res) => {
+    const { from, to, employeeIds, consolidated } = req.body;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const firstOfMonth = `${today.slice(0, 7)}-01`;
+    const fromDate = from || firstOfMonth;
+    const toDate = to || today;
+
+    const cleanIds = Array.isArray(employeeIds)
+        ? employeeIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id))
+        : [];
+
+    if (cleanIds.length === 0) {
+        return res.status(200).json({
+            rows: [],
+            totalPackedQty: 0,
+            totalPackingAmount: 0,
+            totalOtherCharges: 0,
+            amountPayable: 0
+        });
+    }
+
+    try {
+        const pool = await sql.connect(dbConfig);
+        await ensureWagesTable(pool);
+
+        const idList = cleanIds.join(',');
+        const request = pool.request()
+            .input('fromDate', sql.Date, fromDate)
+            .input('toDate', sql.Date, toDate);
+
+        let query = '';
+        if (consolidated) {
+            query = `
+                SELECT 
+                    e.PartyID AS EmployeeID,
+                    ISNULL(e.PartyName, 'Unknown') AS EmployeeName,
+                    COUNT(w.WageID) AS EntriesCount,
+                    ISNULL(SUM(w.PackedQty), 0) AS PackedQty,
+                    ISNULL(SUM(w.PackedQty * w.RatePerUnit), 0) AS PackingAmount,
+                    ISNULL(SUM(w.OtherCharges), 0) AS OtherCharges,
+                    ISNULL(SUM((w.PackedQty * w.RatePerUnit) + w.OtherCharges), 0) AS AmountPayable
+                FROM mridul.EmployeeWages w
+                INNER JOIN mridul.PartyMaster e ON w.EmployeeID = e.PartyID
+                WHERE w.WorkDate BETWEEN @fromDate AND @toDate
+                  AND w.EmployeeID IN (${idList})
+                GROUP BY e.PartyID, e.PartyName
+                ORDER BY e.PartyName ASC
+            `;
+        } else {
+            query = `
+                SELECT 
+                    w.WageID,
+                    CONVERT(VARCHAR(10), w.WorkDate, 120) AS WorkDate,
+                    ISNULL(e.PartyName, 'Unknown') AS EmployeeName,
+                    ISNULL(p.ProductName, 'General Packing') AS ProductName,
+                    ISNULL(w.PackedQty, 0) AS PackedQty,
+                    ISNULL(w.RatePerUnit, 0) AS RatePerUnit,
+                    ISNULL(w.PackedQty * w.RatePerUnit, 0) AS PackingAmount,
+                    ISNULL(w.OtherCharges, 0) AS OtherCharges,
+                    ISNULL((w.PackedQty * w.RatePerUnit) + w.OtherCharges, 0) AS AmountPayable,
+                    ISNULL(w.Remarks, '') AS Remarks
+                FROM mridul.EmployeeWages w
+                INNER JOIN mridul.PartyMaster e ON w.EmployeeID = e.PartyID
+                LEFT JOIN mridul.ProductMaster p ON w.ProductID = p.ProductID
+                WHERE w.WorkDate BETWEEN @fromDate AND @toDate
+                  AND w.EmployeeID IN (${idList})
+                ORDER BY w.WorkDate DESC, w.WageID DESC
+            `;
+        }
+
+        const result = await request.query(query);
+        const rows = result.recordset || [];
+
+        const totalPackedQty = rows.reduce((s, r) => s + Number(r.PackedQty || 0), 0);
+        const totalPackingAmount = rows.reduce((s, r) => s + Number(r.PackingAmount || 0), 0);
+        const totalOtherCharges = rows.reduce((s, r) => s + Number(r.OtherCharges || 0), 0);
+        const amountPayable = rows.reduce((s, r) => s + Number(r.AmountPayable || 0), 0);
+
+        res.status(200).json({
+            rows,
+            totalPackedQty,
+            totalPackingAmount,
+            totalOtherCharges,
+            amountPayable
+        });
+    } catch (err) {
+        console.error('Employee Wages Report Error:', err.message);
+        res.status(500).json({ error: 'Failed to load employee wages report.' });
+    }
+});
+
+// ==========================================
+// PRODUCT MOVEMENT REPORT (IN / OUT LEDGER)
+// ==========================================
+app.post('/api/reports/product-movement', async (req, res) => {
+    const { from, to, productIds } = req.body;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const firstOfMonth = `${today.slice(0, 7)}-01`;
+    const fromDate = from || firstOfMonth;
+    const toDate = to || today;
+
+    const cleanIds = Array.isArray(productIds)
+        ? productIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id))
+        : [];
+
+    if (cleanIds.length === 0) {
+        return res.status(200).json({
+            rows: [],
+            totalInward: 0,
+            totalOutward: 0,
+            netMovement: 0
+        });
+    }
+
+    try {
+        const pool = await sql.connect(dbConfig);
+        const idList = cleanIds.join(','); // Safe: strictly validated integers
+
+        const result = await pool.request()
+            .input('fromDate', sql.Date, fromDate)
+            .input('toDate', sql.Date, toDate)
+            .query(`
+                WITH Movements AS (
+                    -- 1. INWARD: Purchase Receiving (GRN)
+                    SELECT 
+                        pr.ReceiptDate AS MoveDate,
+                        pr.ProductID,
+                        'Purchase GRN' AS MovementType,
+                        ISNULL(pr.GRN_Number, 'GRN') AS RefNo,
+                        CAST(ISNULL(pr.ReceivedQty, 0) AS DECIMAL(18,2)) AS InQty,
+                        CAST(0 AS DECIMAL(18,2)) AS OutQty,
+                        ISNULL(pr.ReceivedBy, 'System') AS LoggedBy
+                    FROM mridul.PurchaseReceiving pr
+                    WHERE CAST(pr.ReceiptDate AS DATE) BETWEEN @fromDate AND @toDate
+                      AND pr.ProductID IN (${idList})
+
+                    UNION ALL
+
+                    -- 2. INWARD: Production Finished Goods Receipt
+                    SELECT 
+                        fg.ReceiptDate AS MoveDate,
+                        fg.ProductID,
+                        'Production Yield' AS MovementType,
+                        ISNULL(fg.ReceiptNo, 'FGR-' + CAST(fg.ReceiptID AS VARCHAR)) AS RefNo,
+                        CAST(ISNULL(fg.ProducedQuantity, 0) AS DECIMAL(18,2)) AS InQty,
+                        CAST(0 AS DECIMAL(18,2)) AS OutQty,
+                        ISNULL(fg.LoggedBy, 'System') AS LoggedBy
+                    FROM mridul.FinishedGoodsReceipt fg
+                    WHERE CAST(fg.ReceiptDate AS DATE) BETWEEN @fromDate AND @toDate
+                      AND fg.ProductID IN (${idList})
+
+                    UNION ALL
+
+                    -- 3. OUTWARD: Stock Issuance to Factory Floor
+                    SELECT 
+                        ih.IssueDate AS MoveDate,
+                        id.ProductID,
+                        'Stock Issual (' + ISNULL(ih.Department, 'Floor') + ')' AS MovementType,
+                        ISNULL(ih.IssueNumber, 'ISS-' + CAST(ih.IssueID AS VARCHAR)) AS RefNo,
+                        CAST(0 AS DECIMAL(18,2)) AS InQty,
+                        CAST(ISNULL(id.Quantity, 0) AS DECIMAL(18,2)) AS OutQty,
+                        ISNULL(ih.IssuedBy, 'System') AS LoggedBy
+                    FROM mridul.IssualDetails id
+                    INNER JOIN mridul.IssualHeader ih ON id.IssueID = ih.IssueID
+                    WHERE CAST(ih.IssueDate AS DATE) BETWEEN @fromDate AND @toDate
+                      AND id.ProductID IN (${idList})
+
+                    UNION ALL
+
+                    -- 4. OUTWARD: Sales Dispatch
+                    SELECT 
+                        sd.DispatchDate AS MoveDate,
+                        sd.ProductID,
+                        'Sales Dispatch' AS MovementType,
+                        'DC-' + CAST(sd.DispatchID AS VARCHAR) AS RefNo,
+                        CAST(0 AS DECIMAL(18,2)) AS InQty,
+                        CAST(ISNULL(sd.DispatchedQty, 0) AS DECIMAL(18,2)) AS OutQty,
+                        ISNULL(sd.DispatchedBy, 'System') AS LoggedBy
+                    FROM mridul.SalesDispatch sd
+                    WHERE CAST(sd.DispatchDate AS DATE) BETWEEN @fromDate AND @toDate
+                      AND sd.ProductID IN (${idList})
+                )
+                SELECT 
+                    CONVERT(VARCHAR(10), m.MoveDate, 120) AS MoveDate,
+                    ISNULL(b.BrandName, '—') AS BrandName,
+                    ISNULL(p.ProductName, 'Unknown') AS ItemName,
+                    m.MovementType,
+                    m.RefNo,
+                    m.InQty,
+                    m.OutQty,
+                    ISNULL(p.ClosingBalance, 0) AS CurrentStock,
+                    m.LoggedBy
+                FROM Movements m
+                INNER JOIN mridul.ProductMaster p ON m.ProductID = p.ProductID
+                LEFT JOIN mridul.BrandMaster b ON p.BrandID = b.BrandID
+                ORDER BY m.MoveDate DESC, m.RefNo DESC
+            `);
+
+        const rows = result.recordset || [];
+        const totalInward = rows.reduce((s, r) => s + Number(r.InQty || 0), 0);
+        const totalOutward = rows.reduce((s, r) => s + Number(r.OutQty || 0), 0);
+
+        res.status(200).json({
+            rows,
+            totalInward,
+            totalOutward,
+            netMovement: totalInward - totalOutward
+        });
+    } catch (err) {
+        console.error('Product Movement Report Error:', err.message);
+        res.status(500).json({ error: 'Failed to load product movement report.' });
+    }
+});
+
+// ==========================================
 // ROLE ALLOCATION & SECURITY ROUTES
 // ==========================================
 // Fetch all system users
